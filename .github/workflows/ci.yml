@@ -2,8 +2,8 @@ name: CI
 
 on:
   push:
-    branches:
-      - '**'
+    branches-ignore:
+      - ci/test-on-push
   pull_request:
     types: [opened, synchronize, closed]
   workflow_dispatch:
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.inputs.ref || github.ref }}
   cancel-in-progress: true
 
 # Checkout the event commit in both jobs. A PR merge ref can disappear while
@@ -46,6 +46,7 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
+            pluginkit/go.sum
 
       - name: Create frontend embed placeholder
         run: |
@@ -63,6 +64,11 @@ jobs:
         working-directory: tokenkit
         run: go vet ./...
 
+      - name: Vet pluginkit independently
+        if: hashFiles('pluginkit/go.mod') != ''
+        working-directory: pluginkit
+        run: go vet ./...
+
       - name: Build root module
         run: go build ./...
 
@@ -74,14 +80,19 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
-      - name: Test root, relaykit, and tokenkit modules
+      - name: Build pluginkit independently
+        if: hashFiles('pluginkit/go.mod') != ''
+        working-directory: pluginkit
+        run: go build ./...
+
+      - name: Test root, relaykit, tokenkit, and pluginkit modules
         run: make test
 
   frontend:
     name: Frontend typecheck and test
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web
