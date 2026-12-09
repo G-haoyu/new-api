@@ -94,17 +94,58 @@ func removeFunctionCallIDs(request *dto.GeminiChatRequest) {
 }
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
-	claudeAdaptor := claude.Adaptor{}
-	if _, err := claudeAdaptor.ConvertClaudeRequest(c, info, request); err != nil {
-		return nil, err
+	if request == nil {
+		return nil, errors.New("request is nil")
 	}
-	if v, ok := claudeModelMap[info.UpstreamModelName]; ok {
-		c.Set("request_model", v)
-	} else {
-		c.Set("request_model", request.Model)
+	switch a.RequestMode {
+	case RequestModeGemini:
+		result, err := service.ConvertRequest(c, info, types.RelayFormatGemini, request)
+		if err != nil {
+			return nil, err
+		}
+		geminiRequest, ok := result.Value.(*dto.GeminiChatRequest)
+		if !ok {
+			return nil, fmt.Errorf("expected Gemini generateContent request, got %T", result.Value)
+		}
+		if model_setting.GetGeminiSettings().RemoveFunctionResponseIdEnabled {
+			removeFunctionCallIDs(geminiRequest)
+		}
+		if c != nil {
+			c.Set("request_model", request.Model)
+		}
+		return geminiRequest, nil
+	case RequestModeOpenSource:
+		result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAI, request)
+		if err != nil {
+			return nil, err
+		}
+		openAIRequest, ok := result.Value.(*dto.GeneralOpenAIRequest)
+		if !ok {
+			return nil, fmt.Errorf("expected OpenAI chat completions request, got %T", result.Value)
+		}
+		if info != nil && info.SupportStreamOptions && info.IsStream {
+			openAIRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
+		}
+		if c != nil {
+			c.Set("request_model", request.Model)
+		}
+		return openAIRequest, nil
+	case RequestModeClaude, 0:
+		claudeAdaptor := claude.Adaptor{}
+		if _, err := claudeAdaptor.ConvertClaudeRequest(c, info, request); err != nil {
+			return nil, err
+		}
+		if c != nil {
+			if v, ok := claudeModelMap[info.UpstreamModelName]; ok {
+				c.Set("request_model", v)
+			} else {
+				c.Set("request_model", request.Model)
+			}
+		}
+		return copyRequest(request, anthropicVersion), nil
+	default:
+		return nil, errors.New("unsupported request mode")
 	}
-	vertexClaudeReq := copyRequest(request, anthropicVersion)
-	return vertexClaudeReq, nil
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
