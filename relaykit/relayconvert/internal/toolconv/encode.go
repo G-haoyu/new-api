@@ -733,9 +733,11 @@ func attachGeminiRequest(request any, set Set, options *convmeta.Options) (any, 
 				}
 			}
 			function := map[string]any{
-				"name":          definition.Function.Name,
-				"description":   definition.Function.Description,
-				parametersField: parameters,
+				"name":        definition.Function.Name,
+				"description": definition.Function.Description,
+			}
+			if parameters != nil {
+				function[parametersField] = parameters
 			}
 			deleteEmptyStrings(function)
 			functions = append(functions, function)

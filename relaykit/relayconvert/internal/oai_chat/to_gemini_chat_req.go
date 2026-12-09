@@ -157,7 +157,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		geminiRequest.SafetySettings = safetySettings
 	}
 
-	if textRequest.Tools != nil {
+	if len(textRequest.Tools) > 0 {
 		functions := make([]dto.FunctionRequest, 0, len(textRequest.Tools))
 		for _, tool := range textRequest.Tools {
 			parameters, err := sharedgemini.CleanFunctionParametersJSON(tool.Function.Parameters)

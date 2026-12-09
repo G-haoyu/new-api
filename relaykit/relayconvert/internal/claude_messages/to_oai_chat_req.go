@@ -102,19 +102,21 @@ func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.Cl
 	}
 
 	tools, _ := kitutil.Any2Type[[]dto.Tool](claudeRequest.Tools)
-	openAITools := make([]dto.ToolCallRequest, 0)
-	for _, claudeTool := range tools {
-		openAITool := dto.ToolCallRequest{
-			Type: "function",
-			Function: dto.FunctionRequest{
-				Name:        claudeTool.Name,
-				Description: claudeTool.Description,
-				Parameters:  claudeTool.InputSchema,
-			},
+	if len(tools) > 0 {
+		openAITools := make([]dto.ToolCallRequest, 0, len(tools))
+		for _, claudeTool := range tools {
+			openAITool := dto.ToolCallRequest{
+				Type: "function",
+				Function: dto.FunctionRequest{
+					Name:        claudeTool.Name,
+					Description: claudeTool.Description,
+					Parameters:  claudeTool.InputSchema,
+				},
+			}
+			openAITools = append(openAITools, openAITool)
 		}
-		openAITools = append(openAITools, openAITool)
+		openAIRequest.Tools = openAITools
 	}
-	openAIRequest.Tools = openAITools
 
 	openAIMessages := make([]dto.Message, 0)
 	if claudeRequest.System != nil {

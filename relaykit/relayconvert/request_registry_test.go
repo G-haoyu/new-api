@@ -1196,3 +1196,213 @@ func TestGeminiToOpenAIChatPreservesTextAlongsideToolCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertRequestClaudeCustomTypeToolsReachOpenAIAndGemini(t *testing.T) {
+	const claudeBody = `{
+		"model": "gemini-2.5-pro",
+		"max_tokens": 1024,
+		"messages": [{"role": "user", "content": "check weather and time"}],
+		"tools": [
+			{
+				"type": "custom",
+				"name": "get_weather",
+				"description": "Get weather by city",
+				"input_schema": {
+					"type": "object",
+					"properties": {"city": {"type": "string"}},
+					"required": ["city"]
+				}
+			},
+			{
+				"type": "custom",
+				"name": "get_time",
+				"description": "Get current time",
+				"input_schema": {"type": "object", "properties": {}}
+			}
+		],
+		"tool_choice": {"type": "tool", "name": "get_weather"}
+	}`
+
+	assertGeminiTools := func(t *testing.T, geminiReq *dto.GeminiChatRequest, diagnostics []types.ConversionDiagnostic) {
+		t.Helper()
+		for _, d := range diagnostics {
+			assert.NotEqual(t, "unsupported_hosted_tool", d.Code)
+			assert.NotEqual(t, "tool_choice_without_tools", d.Code)
+		}
+		var groups []struct {
+			FunctionDeclarations []map[string]any `json:"functionDeclarations"`
+		}
+		require.NoError(t, kitutil.Unmarshal(geminiReq.Tools, &groups))
+		require.Len(t, groups, 1)
+		require.Len(t, groups[0].FunctionDeclarations, 2)
+
+		assert.Equal(t, "get_weather", groups[0].FunctionDeclarations[0]["name"])
+		assert.Equal(t, "Get weather by city", groups[0].FunctionDeclarations[0]["description"])
+		assert.Contains(t, groups[0].FunctionDeclarations[0], "parameters")
+
+		assert.Equal(t, "get_time", groups[0].FunctionDeclarations[1]["name"])
+		assert.Equal(t, "Get current time", groups[0].FunctionDeclarations[1]["description"])
+		assert.NotContains(t, groups[0].FunctionDeclarations[1], "parameters", "parameterless functions must omit parameters rather than emit null")
+
+		require.NotNil(t, geminiReq.ToolConfig)
+		require.NotNil(t, geminiReq.ToolConfig.FunctionCallingConfig)
+		assert.Equal(t, dto.FunctionCallingConfigMode("ANY"), geminiReq.ToolConfig.FunctionCallingConfig.Mode)
+		assert.Equal(t, []string{"get_weather"}, geminiReq.ToolConfig.FunctionCallingConfig.AllowedFunctionNames)
+	}
+
+	t.Run("single hop Claude to Gemini", func(t *testing.T) {
+		var req dto.ClaudeRequest
+		require.NoError(t, kitutil.Unmarshal([]byte(claudeBody), &req))
+		info := &convmeta.Values{
+			Options: &convmeta.Options{ToolLossPolicy: types.ConversionLossPolicySafe},
+		}
+		result, err := ConvertRequest(context.Background(), info, types.RelayFormatGemini, &req)
+		require.NoError(t, err)
+		geminiReq, ok := result.Value.(*dto.GeminiChatRequest)
+		require.True(t, ok)
+		assertGeminiTools(t, geminiReq, result.Diagnostics)
+	})
+
+	t.Run("two hop Claude to OpenAI Chat to Gemini", func(t *testing.T) {
+		var req dto.ClaudeRequest
+		require.NoError(t, kitutil.Unmarshal([]byte(claudeBody), &req))
+		hop1Info := &convmeta.Values{
+			Options: &convmeta.Options{ToolLossPolicy: types.ConversionLossPolicySafe},
+		}
+		hop1, err := ConvertRequest(context.Background(), hop1Info, types.RelayFormatOpenAI, &req)
+		require.NoError(t, err)
+		chatReq, ok := hop1.Value.(*dto.GeneralOpenAIRequest)
+		require.True(t, ok)
+		require.Len(t, chatReq.Tools, 2)
+		assert.Equal(t, "get_weather", chatReq.Tools[0].Function.Name)
+		assert.Equal(t, "get_time", chatReq.Tools[1].Function.Name)
+
+		wire, err := kitutil.Marshal(chatReq)
+		require.NoError(t, err)
+		var decodedChat dto.GeneralOpenAIRequest
+		require.NoError(t, kitutil.Unmarshal(wire, &decodedChat))
+
+		hop2Info := &convmeta.Values{
+			Options: &convmeta.Options{ToolLossPolicy: types.ConversionLossPolicySafe},
+		}
+		hop2, err := ConvertRequest(context.Background(), hop2Info, types.RelayFormatGemini, &decodedChat)
+		require.NoError(t, err)
+		geminiReq, ok := hop2.Value.(*dto.GeminiChatRequest)
+		require.True(t, ok)
+		assertGeminiTools(t, geminiReq, hop2.Diagnostics)
+	})
+}
+
+func TestConvertRequestClaudeToGeminiOmitsEmptyTools(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "no tools declared",
+			body: `{"model":"gemini-2.5-pro","max_tokens":128,"messages":[{"role":"user","content":"hello"}]}`,
+		},
+		{
+			name: "all tools unsupported and dropped under allow policy",
+			body: `{"model":"gemini-2.5-pro","max_tokens":128,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"bash_20250124","name":"bash"}]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, kitutil.Unmarshal([]byte(tt.body), &req))
+			result, err := ConvertRequest(context.Background(), &convmeta.Values{}, types.RelayFormatGemini, &req)
+			require.NoError(t, err)
+			geminiReq, ok := result.Value.(*dto.GeminiChatRequest)
+			require.True(t, ok)
+			assert.Empty(t, geminiReq.Tools)
+
+			wire, err := kitutil.Marshal(geminiReq)
+			require.NoError(t, err)
+			var payload map[string]json.RawMessage
+			require.NoError(t, kitutil.Unmarshal(wire, &payload))
+			assert.NotContains(t, payload, "tools")
+		})
+	}
+}
+
+func TestConvertRequestOpenAIChatPseudoHostedToolsKeepParameterizedFunctions(t *testing.T) {
+	t.Run("parameterized functions survive two hop Claude to OpenAI to Gemini", func(t *testing.T) {
+		const claudeBody = `{
+			"model": "gemini-2.5-pro",
+			"max_tokens": 512,
+			"messages": [{"role": "user", "content": "search and run"}],
+			"tools": [
+				{
+					"name": "googleSearch",
+					"description": "Search internal index",
+					"input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
+				},
+				{
+					"name": "codeExecution",
+					"description": "Execute snippet",
+					"input_schema": {"type": "object", "properties": {"code": {"type": "string"}}}
+				},
+				{
+					"name": "urlContext",
+					"description": "Fetch docs",
+					"input_schema": {"oneOf": [{"type": "object", "properties": {"url": {"type": "string"}}}]}
+				}
+			]
+		}`
+		var claudeReq dto.ClaudeRequest
+		require.NoError(t, kitutil.Unmarshal([]byte(claudeBody), &claudeReq))
+		hop1, err := ConvertRequest(context.Background(), &convmeta.Values{}, types.RelayFormatOpenAI, &claudeReq)
+		require.NoError(t, err)
+		wire, err := kitutil.Marshal(hop1.Value)
+		require.NoError(t, err)
+
+		var chatReq dto.GeneralOpenAIRequest
+		require.NoError(t, kitutil.Unmarshal(wire, &chatReq))
+		hop2, err := ConvertRequest(context.Background(), &convmeta.Values{}, types.RelayFormatGemini, &chatReq)
+		require.NoError(t, err)
+		geminiReq, ok := hop2.Value.(*dto.GeminiChatRequest)
+		require.True(t, ok)
+
+		var groups []map[string]json.RawMessage
+		require.NoError(t, kitutil.Unmarshal(geminiReq.Tools, &groups))
+		require.Len(t, groups, 1)
+		assert.NotContains(t, groups[0], "googleSearch")
+		assert.NotContains(t, groups[0], "codeExecution")
+		assert.NotContains(t, groups[0], "urlContext")
+
+		var declarations []map[string]any
+		require.NoError(t, kitutil.Unmarshal(groups[0]["functionDeclarations"], &declarations))
+		require.Len(t, declarations, 3)
+		assert.Equal(t, "googleSearch", declarations[0]["name"])
+		assert.Equal(t, "Search internal index", declarations[0]["description"])
+		assert.Equal(t, "codeExecution", declarations[1]["name"])
+		assert.Equal(t, "urlContext", declarations[2]["name"])
+	})
+
+	t.Run("bare placeholders remain legacy Gemini hosted tools", func(t *testing.T) {
+		const chatBody = `{
+			"model": "gemini-2.5-pro",
+			"messages": [{"role": "user", "content": "search"}],
+			"tools": [
+				{"type": "function", "function": {"name": "googleSearch"}},
+				{"type": "function", "function": {"name": "codeExecution", "parameters": {"type": "object", "properties": {}}}},
+				{"type": "function", "function": {"name": "urlContext", "parameters": {}}}
+			]
+		}`
+		var chatReq dto.GeneralOpenAIRequest
+		require.NoError(t, kitutil.Unmarshal([]byte(chatBody), &chatReq))
+		result, err := ConvertRequest(context.Background(), &convmeta.Values{}, types.RelayFormatGemini, &chatReq)
+		require.NoError(t, err)
+		geminiReq, ok := result.Value.(*dto.GeminiChatRequest)
+		require.True(t, ok)
+
+		var groups []map[string]json.RawMessage
+		require.NoError(t, kitutil.Unmarshal(geminiReq.Tools, &groups))
+		require.Len(t, groups, 3)
+		assert.Contains(t, groups[0], "googleSearch")
+		assert.Contains(t, groups[1], "codeExecution")
+		assert.Contains(t, groups[2], "urlContext")
+	})
+}

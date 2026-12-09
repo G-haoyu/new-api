@@ -56,7 +56,7 @@ func extractOpenAIChatRequest(request any) (any, Set, error) {
 	}
 	for index, tool := range source.Tools {
 		if tool.Type == "function" || tool.Type == "" {
-			if definition, ok := decodeOpenAIChatPseudoHostedTool(tool.Function.Name); ok {
+			if definition, ok := decodeOpenAIChatPseudoHostedTool(tool.Function); ok {
 				set.Definitions = append(set.Definitions, definition)
 				continue
 			}
@@ -503,7 +503,7 @@ func decodeClaudeDefinition(raw json.RawMessage) (Definition, error) {
 			Raw:        cloneRaw(raw),
 		}, nil
 	}
-	if toolType == "" {
+	if toolType == "" || toolType == "custom" {
 		return Definition{
 			Kind:      KindFunction,
 			Execution: ExecutionClient,
@@ -650,37 +650,52 @@ func rawBoolPointer(raw json.RawMessage) *bool {
 }
 
 // decodeOpenAIChatPseudoHostedTool recognizes the OpenAI Chat dialect that
-// declares Gemini hosted tools as function definitions named googleSearch,
-// codeExecution, or urlContext. The names are the historical public contract;
-// recognition lives here so every target format goes through the same hosted
-// ToolDefinition pipeline.
-func decodeOpenAIChatPseudoHostedTool(name string) (Definition, bool) {
-	switch name {
+// declares Gemini hosted tools as bare function placeholders named googleSearch,
+// codeExecution, or urlContext. A function that declares parameter fields is
+// treated as an ordinary client function so a Chat hop does not hijack it into
+// a server-executed Gemini tool.
+func decodeOpenAIChatPseudoHostedTool(function dto.FunctionRequest) (Definition, bool) {
+	var definition Definition
+	switch function.Name {
 	case "googleSearch":
-		return Definition{
+		definition = Definition{
 			Kind:       KindWebSearch,
 			Execution:  ExecutionServer,
 			NativeType: "googleSearch",
 			Name:       "googleSearch",
 			WebSearch:  &WebSearch{},
-		}, true
+		}
 	case "codeExecution":
-		return Definition{
+		definition = Definition{
 			Kind:       KindCodeExecution,
 			Execution:  ExecutionServer,
 			NativeType: "codeExecution",
 			Name:       "codeExecution",
-		}, true
+		}
 	case "urlContext":
-		return Definition{
+		definition = Definition{
 			Kind:       KindURLContext,
 			Execution:  ExecutionServer,
 			NativeType: "urlContext",
 			Name:       "urlContext",
-		}, true
+		}
 	default:
 		return Definition{}, false
 	}
+	if len(function.Parameters) > 0 {
+		var schema map[string]any
+		if err := kitutil.Unmarshal(function.Parameters, &schema); err == nil {
+			if props, ok := schema["properties"].(map[string]any); ok && len(props) > 0 {
+				return Definition{}, false
+			}
+			for _, key := range []string{"anyOf", "oneOf", "allOf", "$ref", "patternProperties"} {
+				if _, exists := schema[key]; exists {
+					return Definition{}, false
+				}
+			}
+		}
+	}
+	return definition, true
 }
 
 func decodeOpenAIChatLocation(raw json.RawMessage) (*ApproximateLocation, error) {
