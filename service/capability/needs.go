@@ -774,8 +774,8 @@ func parseAnthropic(c *collector, body []byte) error {
 	}
 
 	for _, tool := range req.Tools {
-		// 带 type 的是供应商托管工具，没有 type 的是自定义函数。
-		if tool.Type != "" {
+		// Anthropic 自定义函数可省略 type 或显式写 type: "custom"，其余带 type 的是供应商托管/内置工具。
+		if tool.Type != "" && tool.Type != "custom" {
 			c.builtinTool(tool.Name)
 			continue
 		}

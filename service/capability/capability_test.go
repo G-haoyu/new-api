@@ -231,6 +231,23 @@ func TestParametersOnlyIncludesDeclaredDimensions(t *testing.T) {
 	assert.NotContains(t, byName, "tools")
 }
 
+func TestExtractAnthropicCustomToolType(t *testing.T) {
+	body := []byte(`{
+		"model":"claude-sonnet-4-5",
+		"max_tokens":512,
+		"tools":[
+			{"name":"implicit_fn","input_schema":{"type":"object"}},
+			{"type":"custom","name":"explicit_custom_fn","input_schema":{"type":"object"}},
+			{"type":"web_search_20250305","name":"web_search"}
+		],
+		"messages":[{"role":"user","content":"hi"}]
+	}`)
+	needs, err := Extract(FormatAnthropic, body)
+	require.NoError(t, err)
+	assert.Equal(t, 2, needs.ToolsCount)
+	assert.Equal(t, []string{"web_search"}, needs.BuiltinTools)
+}
+
 func ptrBool(value bool) *bool        { return &value }
 func ptrInt(value int) *int           { return &value }
 func ptrInt64(value int64) *int64     { return &value }
